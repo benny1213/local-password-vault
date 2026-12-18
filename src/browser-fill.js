@@ -282,6 +282,7 @@ async function tryFillViaAx({ urlMatch, username, password, targetApp }) {
     try {
       const res = await runAxFillHelper({
         pid,
+        urlMatch,
         windowTitleContains: windowTitleHint,
         username,
         password,
