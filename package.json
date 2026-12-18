@@ -1,0 +1,35 @@
+{
+  "name": "local-password-vault",
+  "version": "1.0.0",
+  "description": "A lightweight local encrypted password vault with an MCP server, macOS Touch ID approval, native dialogs, and zero-context-leak browser autofill.",
+  "main": "src/mcp-server.js",
+  "type": "module",
+  "bin": {
+    "local-password-vault-mcp": "./src/mcp-server.js"
+  },
+  "scripts": {
+    "start": "node src/mcp-server.js",
+    "ui": "node src/standalone-ui.js",
+    "build:touchid": "node scripts/build-touchid.js",
+    "postinstall": "node scripts/build-touchid.js",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "mcp",
+    "password-vault",
+    "touch-id",
+    "macos",
+    "zero-knowledge",
+    "autofill"
+  ],
+  "author": "benny1213",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/benny1213/local-password-vault.git"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  }
+}

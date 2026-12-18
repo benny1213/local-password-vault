@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>本地密码箱 (Local Password Vault)</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --card-hover: #263348;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --danger: #ef4444;
+      --success: #22c55e;
+      --input-bg: #0f172a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 32px 16px;
+    }
+    .container {
+      width: 100%;
+      max-width: 780px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 24px;
+    }
+    .title-group h1 {
+      margin: 0;
+      font-size: 22px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .title-group p {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      margin-bottom: 16px;
+    }
+    .auth-box {
+      max-width: 420px;
+      margin: 60px auto;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    input, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--input-bg);
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+    }
+    input:focus, textarea:focus {
+      border-color: var(--primary);
+    }
+    .field { margin-bottom: 14px; }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    button {
+      cursor: pointer;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-size: 14px;
+      font-weight: 500;
+      transition: background 0.15s;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: #334155; color: var(--text); }
+    .btn-secondary:hover { background: #475569; }
+    .btn-danger { background: rgba(239, 68, 68, 0.15); color: #fca5a5; }
+    .btn-danger:hover { background: rgba(239, 68, 68, 0.3); }
+    .btn-sm { padding: 6px 10px; font-size: 12px; }
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .toolbar input { flex: 1; }
+    .entry-list { display: flex; flex-direction: column; gap: 10px; }
+    .entry-item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .entry-item:hover { background: var(--card-hover); }
+    .entry-info { min-width: 0; flex: 1; }
+    .entry-name { font-weight: 600; font-size: 15px; margin-bottom: 4px; }
+    .entry-meta {
+      font-size: 13px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .entry-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+    .error-msg {
+      color: #fca5a5;
+      background: rgba(239, 68, 68, 0.15);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 12px;
+      display: none;
+    }
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: #22c55e;
+      color: #052e16;
+      font-weight: 600;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      display: none;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 480px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+    }
+    .modal h2 { margin: 0 0 16px; font-size: 18px; }
+    .empty {
+      text-align: center;
+      color: var(--muted);
+      padding: 40px 16px;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-group">
+        <h1>🔐 本地密码箱</h1>
+        <p id="vault-path-label">本地 AES-256-GCM 加密存储 · 仅限本机访问</p>
+      </div>
+      <div id="header-actions" class="hidden">
+        <button class="btn-secondary btn-sm" id="btn-lock">🔒 锁定</button>
+      </div>
+    </header>
+
+    <!-- Init / Unlock View -->
+    <div id="auth-view" class="card auth-box hidden">
+      <h2 id="auth-title" style="margin-top:0;">解锁密码箱</h2>
+      <p id="auth-desc" style="font-size:13px;color:var(--muted);margin-bottom:16px;"></p>
+      <div id="auth-error" class="error-msg"></div>
+      <form id="auth-form">
+        <div class="field">
+          <label for="master-password">主密码 (Master Password)</label>
+          <input id="master-password" type="password" required minlength="4" autocomplete="current-password" />
+        </div>
+        <div class="field hidden" id="confirm-field">
+          <label for="master-password-confirm">确认主密码</label>
+          <input id="master-password-confirm" type="password" minlength="4" />
+        </div>
+        <button type="submit" class="btn-primary" style="width:100%;" id="auth-submit">解锁</button>
+      </form>
+    </div>
+
+    <!-- Main Vault View -->
+    <div id="main-view" class="hidden">
+      <div class="toolbar">
+        <input id="search-input" type="search" placeholder="搜索名称、登录 URL 或账号..." />
+        <button class="btn-primary" id="btn-add">+ 添加密码</button>
+      </div>
+      <div id="entry-list" class="entry-list"></div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Modal -->
+  <div id="entry-modal" class="modal-backdrop">
+    <div class="modal">
+      <h2 id="modal-title">添加密码</h2>
+      <div id="modal-error" class="error-msg"></div>
+      <form id="entry-form">
+        <input type="hidden" id="entry-id" />
+        <div class="field">
+          <label for="entry-name">名称 *</label>
+          <input id="entry-name" type="text" placeholder="例如：GitHub、公司邮箱" required />
+        </div>
+        <div class="field">
+          <label for="entry-url">登录 URL</label>
+          <input id="entry-url" type="text" placeholder="https://github.com/login" />
+        </div>
+        <div class="field">
+          <label for="entry-username">账号 / 用户名 *</label>
+          <input id="entry-username" type="text" placeholder="user@example.com" required />
+        </div>
+        <div class="field">
+          <label for="entry-password">密码 *</label>
+          <div class="row">
+            <input id="entry-password" type="password" required />
+            <button type="button" class="btn-secondary btn-sm" id="btn-toggle-pw">显示</button>
+            <button type="button" class="btn-secondary btn-sm" id="btn-gen-pw">随机</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="entry-notes">备注</label>
+          <textarea id="entry-notes" rows="2" placeholder="可选备注"></textarea>
+        </div>
+        <div class="row" style="justify-content:flex-end;margin-top:18px;">
+          <button type="button" class="btn-secondary" id="btn-cancel-modal">取消</button>
+          <button type="submit" class="btn-primary" id="btn-save-entry">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const CSRF_TOKEN = __VAULT_CSRF_TOKEN__;
+    const urlParams = new URLSearchParams(window.location.search);
+    let pendingPrefill = urlParams.get('mode') === 'add' ? {
+      url: urlParams.get('url') || '',
+      name: urlParams.get('name') || '',
+      username: urlParams.get('username') || '',
+    } : null;
+
+    let vaultExists = false;
+
+    async function api(path, options = {}) {
+      const res = await fetch(path, {
+        ...options,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Vault-Token': CSRF_TOKEN,
+          ...(options.headers || {}),
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      setTimeout(() => { el.style.display = 'none'; }, 2200);
+    }
+
+    function showError(elId, msg) {
+      const el = document.getElementById(elId);
+      if (!msg) {
+        el.style.display = 'none';
+        el.textContent = '';
+      } else {
+        el.style.display = 'block';
+        el.textContent = msg;
+      }
+    }
+
+    function generatePassword(len = 18) {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*_-+=';
+      const arr = new Uint32Array(len);
+      crypto.getRandomValues(arr);
+      return Array.from(arr, (x) => chars[x % chars.length]).join('');
+    }
+
+    async function refreshStatus() {
+      const status = await api('/api/status');
+      vaultExists = status.exists;
+      document.getElementById('vault-path-label').textContent =
+        `存储位置: ${status.vaultPath} · AES-256-GCM 加密`;
+
+      const authView = document.getElementById('auth-view');
+      const mainView = document.getElementById('main-view');
+      const headerActions = document.getElementById('header-actions');
+
+      if (!status.unlocked) {
+        mainView.classList.add('hidden');
+        headerActions.classList.add('hidden');
+        authView.classList.remove('hidden');
+
+        const confirmField = document.getElementById('confirm-field');
+        if (!status.exists) {
+          document.getElementById('auth-title').textContent = '初始化本地密码箱';
+          document.getElementById('auth-desc').textContent = '首次使用，请设置一个主密码来加密您的本地密码库。';
+          document.getElementById('auth-submit').textContent = '创建密码箱';
+          confirmField.classList.remove('hidden');
+        } else {
+          document.getElementById('auth-title').textContent = '解锁密码箱';
+          document.getElementById('auth-desc').textContent = '请输入主密码以查看或管理您的密码。';
+          document.getElementById('auth-submit').textContent = '解锁';
+          confirmField.classList.add('hidden');
+        }
+        document.getElementById('master-password').focus();
+      } else {
+        authView.classList.add('hidden');
+        mainView.classList.remove('hidden');
+        headerActions.classList.remove('hidden');
+        await loadEntries();
+        if (pendingPrefill) {
+          openModal(null, pendingPrefill);
+          pendingPrefill = null;
+        }
+      }
+    }
+
+    async function loadEntries() {
+      const q = document.getElementById('search-input').value;
+      const { entries } = await api(`/api/entries?q=${encodeURIComponent(q)}`);
+      const list = document.getElementById('entry-list');
+      list.innerHTML = '';
+
+      if (!entries.length) {
+        list.innerHTML = '<div class="empty">暂无匹配的密码记录，点击右上角「+ 添加密码」开始保存。</div>';
+        return;
+      }
+
+      for (const entry of entries) {
+        const item = document.createElement('div');
+        item.className = 'entry-item';
+
+        const info = document.createElement('div');
+        info.className = 'entry-info';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'entry-name';
+        nameEl.textContent = entry.name;
+        const metaEl = document.createElement('div');
+        metaEl.className = 'entry-meta';
+        metaEl.textContent = `${entry.username}${entry.url ? ' · ' + entry.url : ''}`;
+        info.append(nameEl, metaEl);
+
+        const actions = document.createElement('div');
+        actions.className = 'entry-actions';
+
+        const btnCopyUser = document.createElement('button');
+        btnCopyUser.className = 'btn-secondary btn-sm';
+        btnCopyUser.textContent = '复制账号';
+        btnCopyUser.onclick = async () => {
+          await navigator.clipboard.writeText(entry.username);
+          showToast('已复制账号');
+        };
+
+        const btnCopyPw = document.createElement('button');
+        btnCopyPw.className = 'btn-secondary btn-sm';
+        btnCopyPw.textContent = '复制密码';
+        btnCopyPw.onclick = async () => {
+          const { password } = await api(`/api/entries/${encodeURIComponent(entry.id)}/reveal`, { method: 'POST' });
+          await navigator.clipboard.writeText(password);
+          showToast('已复制密码');
+        };
+
+        const btnEdit = document.createElement('button');
+        btnEdit.className = 'btn-secondary btn-sm';
+        btnEdit.textContent = '编辑';
+        btnEdit.onclick = async () => {
+          const { password } = await api(`/api/entries/${encodeURIComponent(entry.id)}/reveal`, { method: 'POST' });
+          openModal({ ...entry, password });
+        };
+
+        const btnDel = document.createElement('button');
+        btnDel.className = 'btn-danger btn-sm';
+        btnDel.textContent = '删除';
+        btnDel.onclick = async () => {
+          if (!confirm(`确定要删除「${entry.name}」吗？`)) return;
+          await api(`/api/entries/${encodeURIComponent(entry.id)}`, { method: 'DELETE' });
+          showToast('已删除');
+          await loadEntries();
+        };
+
+        actions.append(btnCopyUser, btnCopyPw, btnEdit, btnDel);
+        item.append(info, actions);
+        list.appendChild(item);
+      }
+    }
+
+    function openModal(entry = null, prefill = null) {
+      showError('modal-error', '');
+      document.getElementById('entry-id').value = entry ? entry.id : '';
+      document.getElementById('modal-title').textContent = entry ? '编辑密码' : '添加密码';
+      document.getElementById('entry-name').value = entry ? entry.name : (prefill?.name || '');
+      document.getElementById('entry-url').value = entry ? entry.url : (prefill?.url || '');
+      document.getElementById('entry-username').value = entry ? entry.username : (prefill?.username || '');
+      document.getElementById('entry-password').value = entry ? entry.password : '';
+      document.getElementById('entry-password').type = 'password';
+      document.getElementById('btn-toggle-pw').textContent = '显示';
+      document.getElementById('entry-notes').value = entry ? (entry.notes || '') : '';
+      document.getElementById('entry-modal').classList.add('open');
+
+      if (prefill && !entry) {
+        document.getElementById('entry-password').focus();
+      } else {
+        document.getElementById('entry-name').focus();
+      }
+    }
+
+    function closeModal() {
+      document.getElementById('entry-modal').classList.remove('open');
+    }
+
+    document.getElementById('auth-form').onsubmit = async (e) => {
+      e.preventDefault();
+      showError('auth-error', '');
+      const pw = document.getElementById('master-password').value;
+      try {
+        if (!vaultExists) {
+          const confirmPw = document.getElementById('master-password-confirm').value;
+          if (pw !== confirmPw) {
+            showError('auth-error', '两次输入的主密码不一致。');
+            return;
+          }
+          await api('/api/init', { method: 'POST', body: JSON.stringify({ masterPassword: pw }) });
+          showToast('密码箱已创建');
+        } else {
+          await api('/api/unlock', { method: 'POST', body: JSON.stringify({ masterPassword: pw }) });
+        }
+        document.getElementById('master-password').value = '';
+        document.getElementById('master-password-confirm').value = '';
+        await refreshStatus();
+      } catch (err) {
+        showError('auth-error', err.message);
+      }
+    };
+
+    document.getElementById('btn-lock').onclick = async () => {
+      await api('/api/lock', { method: 'POST' });
+      await refreshStatus();
+    };
+
+    document.getElementById('search-input').oninput = () => loadEntries();
+    document.getElementById('btn-add').onclick = () => openModal();
+    document.getElementById('btn-cancel-modal').onclick = closeModal;
+
+    document.getElementById('btn-toggle-pw').onclick = () => {
+      const inp = document.getElementById('entry-password');
+      const isHidden = inp.type === 'password';
+      inp.type = isHidden ? 'text' : 'password';
+      document.getElementById('btn-toggle-pw').textContent = isHidden ? '隐藏' : '显示';
+    };
+
+    document.getElementById('btn-gen-pw').onclick = () => {
+      const inp = document.getElementById('entry-password');
+      inp.value = generatePassword();
+      inp.type = 'text';
+      document.getElementById('btn-toggle-pw').textContent = '隐藏';
+    };
+
+    document.getElementById('entry-form').onsubmit = async (e) => {
+      e.preventDefault();
+      showError('modal-error', '');
+      const id = document.getElementById('entry-id').value;
+      const payload = {
+        name: document.getElementById('entry-name').value,
+        url: document.getElementById('entry-url').value,
+        username: document.getElementById('entry-username').value,
+        password: document.getElementById('entry-password').value,
+        notes: document.getElementById('entry-notes').value,
+      };
+      try {
+        if (id) {
+          await api(`/api/entries/${encodeURIComponent(id)}`, {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+          });
+          showToast('密码已更新');
+        } else {
+          await api('/api/entries', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          showToast('密码已保存');
+        }
+        closeModal();
+        await loadEntries();
+      } catch (err) {
+        showError('modal-error', err.message);
+      }
+    };
+
+    refreshStatus();
+  </script>
+</body>
+</html>
