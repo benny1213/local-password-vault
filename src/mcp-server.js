@@ -175,7 +175,7 @@ export function createVaultMcpServer({
 
   server.tool(
     'open_vault_window',
-    'Open a native macOS system input dialog so the user can save a new password (URL, name, username, password, notes) directly into the local encrypted vault. Optionally pre-fill URL, name, username, and notes.',
+    'Open a native macOS system input dialog so the user can save a new password (URL, name, username, password, notes) directly into the local encrypted vault. Automatically checks for existing entries with the same origin + username and offers Overwrite or Save as New.',
     {
       url: z.string().optional().describe('Optional login URL to pre-fill'),
       name: z.string().optional().describe('Optional entry name to pre-fill'),
@@ -191,7 +191,8 @@ export function createVaultMcpServer({
         };
       }
 
-      const input = await addPasswordPromptFn({ url, name, username, notes });
+      const duplicateInfo = url ? vault.findDuplicate({ url, username }) : null;
+      const input = await addPasswordPromptFn({ url, name, username, notes, duplicateInfo });
       if (input.cancelled) {
         return {
           content: [
@@ -204,6 +205,36 @@ export function createVaultMcpServer({
       }
 
       try {
+        if (duplicateInfo && input.action === 'overwrite') {
+          const updates = {
+            name: input.name,
+            url: input.url,
+            username: input.username,
+            notes: input.notes ?? duplicateInfo.notes,
+          };
+          if (input.password) {
+            updates.password = input.password;
+          }
+          const updated = vault.updateEntry(duplicateInfo.id, updates);
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify(
+                  {
+                    saved: true,
+                    overwritten: true,
+                    entry: updated,
+                    message: 'Existing duplicate entry overwritten.',
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          };
+        }
+
         const saved = vault.addEntry({
           name: input.name,
           url: input.url,
@@ -218,6 +249,7 @@ export function createVaultMcpServer({
               text: JSON.stringify(
                 {
                   saved: true,
+                  overwritten: false,
                   entry: saved,
                   message: 'Password saved to encrypted local vault.',
                 },
@@ -314,11 +346,12 @@ export function createVaultMcpServer({
 
   server.tool(
     'update_password_notes',
-    'Update or append notes for an existing password entry (without reading or exposing the plaintext password). Use this after logging in to save basic login page info, form structure, and how the user refers to the website so future login requests can find and complete login automatically.',
+    'Update or append notes and optional structured loginProfile for an existing password entry (without exposing the plaintext password).',
     {
       id: z.string().describe('Entry ID returned by search_passwords'),
       notes: z
         .string()
+        .optional()
         .describe(
           'Notes content: e.g. login page URL, basic page elements/login steps, and user aliases/keywords for this site',
         ),
@@ -327,8 +360,18 @@ export function createVaultMcpServer({
         .optional()
         .default(false)
         .describe('If true, append to existing notes instead of replacing them'),
+      loginProfile: z
+        .object({
+          loginUrl: z.string().optional(),
+          usernameSelector: z.string().optional(),
+          passwordSelector: z.string().optional(),
+          submitSelector: z.string().optional(),
+          submitText: z.string().optional(),
+        })
+        .optional()
+        .describe('Optional structured login selectors/button text for one-shot autofill'),
     },
-    async ({ id, notes, append }) => {
+    async ({ id, notes, append, loginProfile }) => {
       const unlockState = await ensureUnlocked();
       if (!unlockState.ok) {
         return {
@@ -343,9 +386,18 @@ export function createVaultMcpServer({
           content: [{ type: 'text', text: `No password entry found for id: ${id}` }],
         };
       }
-      const finalNotes =
-        append && existing.notes ? `${existing.notes}\n${notes}` : String(notes ?? '');
-      const updated = vault.updateEntry(id, { notes: finalNotes });
+      const updates = {};
+      if (notes !== undefined) {
+        updates.notes =
+          append && existing.notes ? `${existing.notes}\n${notes}` : String(notes ?? '');
+      }
+      if (loginProfile !== undefined) {
+        updates.loginProfile = {
+          ...(existing.loginProfile || {}),
+          ...loginProfile,
+        };
+      }
+      const updated = vault.updateEntry(id, updates);
       return {
         content: [
           {
@@ -354,7 +406,7 @@ export function createVaultMcpServer({
               {
                 updated: true,
                 entry: updated,
-                message: 'Entry notes updated.',
+                message: 'Entry notes/loginProfile updated.',
               },
               null,
               2,
@@ -417,7 +469,7 @@ export function createVaultMcpServer({
 
   server.tool(
     'fill_password_in_browser',
-    'Approve via Touch ID/dialog and fill the password/token directly into the browser (via Chrome CDP or focused-field paste) WITHOUT returning the plaintext password into the conversation context.',
+    'Approve via Touch ID/dialog and fill the password/token directly into the browser (CDP, Chrome AppleScript, macOS AXUIElement, or Transient NSPasteboard paste) WITHOUT returning the plaintext password into the conversation context.',
     {
       id: z.string().describe('Entry ID returned by search_passwords'),
       reason: z
@@ -434,11 +486,15 @@ export function createVaultMcpServer({
         .optional()
         .describe('Optional CSS selector for password or token field'),
       submitSelector: z.string().optional().describe('Optional CSS selector for login/submit button'),
+      submitText: z
+        .string()
+        .optional()
+        .describe('Optional visible button text to click after filling (e.g. "Sign In", "Authenticate")'),
       mode: z
-        .enum(['auto', 'cdp', 'paste'])
+        .enum(['auto', 'cdp', 'ax', 'paste'])
         .optional()
         .default('auto')
-        .describe('"auto" tries Chrome CDP first then focused-field paste; "cdp" requires CDP; "paste" pastes into the currently focused field.'),
+        .describe('"auto" tries CDP -> Chrome AppleScript -> AXUIElement -> Transient paste.'),
     },
     async ({
       id,
@@ -447,6 +503,7 @@ export function createVaultMcpServer({
       usernameSelector,
       passwordSelector,
       submitSelector,
+      submitText,
       mode,
     }) => {
       const unlockState = await ensureUnlocked();
@@ -495,14 +552,16 @@ export function createVaultMcpServer({
         };
       }
 
+      const profile = entry.loginProfile || {};
       try {
         const result = await browserFillFn({
-          urlMatch: urlMatch || entry.url,
+          urlMatch: urlMatch || profile.loginUrl || entry.url,
           username: entry.username,
           password: entry.password,
-          usernameSelector,
-          passwordSelector,
-          submitSelector,
+          usernameSelector: usernameSelector || profile.usernameSelector,
+          passwordSelector: passwordSelector || profile.passwordSelector,
+          submitSelector: submitSelector || profile.submitSelector,
+          submitText: submitText || profile.submitText,
           mode,
           targetApp,
         });

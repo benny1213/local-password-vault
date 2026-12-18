@@ -134,6 +134,30 @@ describe('PasswordVault', () => {
     assert.equal(found.length, 1);
     assert.equal(vault.getSecretById(tokenEntry.id).password, 'tok_live_abc123');
   });
+
+  it('finds duplicates by normalized origin + username', () => {
+    const vault = new PasswordVault(makeTempVaultPath());
+    vault.initialize('master-1234');
+    const added = vault.addEntry({
+      name: 'Sub2API',
+      url: 'http://192.168.110.247:8080/login',
+      username: 'Admin@p620-lab.local',
+      password: 'pw1',
+    });
+
+    const dup = vault.findDuplicate({
+      url: 'http://192.168.110.247:8080/dashboard',
+      username: 'admin@p620-lab.local',
+    });
+    assert.ok(dup);
+    assert.equal(dup.id, added.id);
+
+    const noDup = vault.findDuplicate({
+      url: 'http://192.168.110.247:8080/login',
+      username: 'other@p620-lab.local',
+    });
+    assert.equal(noDup, null);
+  });
 });
 
 describe('Web UI Server', () => {

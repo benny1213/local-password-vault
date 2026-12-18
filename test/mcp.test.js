@@ -35,14 +35,27 @@ describe('MCP Server tools', () => {
     const { vault, entry } = makeTempVault();
     let approvalDecision = false;
     let capturedPrefill = null;
+    let capturedFillArgs = null;
 
     const { server, close } = createVaultMcpServer({
       vault,
       approvalFn: async () => approvalDecision,
       addPasswordPromptFn: async (prefill) => {
         capturedPrefill = prefill;
+        if (prefill.duplicateInfo) {
+          return {
+            cancelled: false,
+            action: 'overwrite',
+            name: prefill.name || prefill.duplicateInfo.name,
+            url: prefill.url,
+            username: prefill.username || prefill.duplicateInfo.username,
+            password: 'overwritten-password',
+            notes: prefill.notes || prefill.duplicateInfo.notes,
+          };
+        }
         return {
           cancelled: false,
+          action: 'create',
           name: prefill.name || 'GitLab',
           url: prefill.url,
           username: prefill.username || 'dev@example.com',
@@ -62,11 +75,14 @@ describe('MCP Server tools', () => {
         oldMasterPassword: 'master-pass',
         newMasterPassword: 'new-master-pass',
       }),
-      browserFillFn: async ({ username, password }) => ({
-        method: 'cdp',
-        filledUsername: Boolean(username),
-        filledPassword: Boolean(password),
-      }),
+      browserFillFn: async (args) => {
+        capturedFillArgs = args;
+        return {
+          method: 'cdp',
+          filledUsername: Boolean(args.username),
+          filledPassword: Boolean(args.password),
+        };
+      },
     });
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -120,17 +136,37 @@ describe('MCP Server tools', () => {
       assert.equal(capturedPrefill.url, 'https://gitlab.com/users/sign_in');
       assert.equal(vault.search('gitlab.com').length, 1);
 
-      // 5. Update notes and search by notes content
+      // 4b. Plan A deduplication: calling open_vault_window with same origin + username detects duplicate and overwrites
+      const dupOpenRes = await client.callTool({
+        name: 'open_vault_window',
+        arguments: {
+          url: 'https://gitlab.com/dashboard',
+          name: 'GitLab Work',
+          username: 'dev@example.com',
+        },
+      });
+      const dupOpenData = JSON.parse(dupOpenRes.content[0].text);
+      assert.equal(dupOpenData.saved, true);
+      assert.equal(dupOpenData.overwritten, true);
+      assert.ok(capturedPrefill.duplicateInfo);
+      assert.equal(vault.search('gitlab.com').length, 1);
+
+      // 5. Update notes + loginProfile and search by notes content
       const notesRes = await client.callTool({
         name: 'update_password_notes',
         arguments: {
           id: entry.id,
           notes: '用户称呼：公司管理后台；登录页含邮箱和密码框，点击 Sign in 登录',
+          loginProfile: {
+            passwordSelector: '#token',
+            submitText: 'Authenticate',
+          },
         },
       });
       const notesData = JSON.parse(notesRes.content[0].text);
       assert.equal(notesData.updated, true);
       assert.ok(notesData.entry.notes.includes('公司管理后台'));
+      assert.equal(notesData.entry.loginProfile.submitText, 'Authenticate');
 
       const searchByNotes = await client.callTool({
         name: 'search_passwords',
@@ -153,6 +189,8 @@ describe('MCP Server tools', () => {
       assert.equal(fillData.approved, true);
       assert.equal(fillData.filled, true);
       assert.equal(fillData.method, 'cdp');
+      assert.equal(capturedFillArgs.passwordSelector, '#token');
+      assert.equal(capturedFillArgs.submitText, 'Authenticate');
 
       // 7. Edit password entry via native dialog
       const editRes = await client.callTool({

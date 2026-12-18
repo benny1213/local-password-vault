@@ -1,7 +1,13 @@
 import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLIPBOARD_BIN = path.resolve(__dirname, '..', 'bin', 'clipboard-secret');
+const AX_FILL_BIN = path.resolve(__dirname, '..', 'bin', 'ax-fill');
 
 /**
  * Try finding an open Chrome DevTools Protocol page target on 127.0.0.1:9222.
@@ -88,6 +94,7 @@ function buildDomFillScript({
   usernameSelector,
   passwordSelector,
   submitSelector,
+  submitText,
 }) {
   const payload = JSON.stringify({
     username,
@@ -95,6 +102,7 @@ function buildDomFillScript({
     usernameSelector,
     passwordSelector,
     submitSelector,
+    submitText,
   });
   return `(() => {
     const cfg = ${payload};
@@ -103,6 +111,15 @@ function buildDomFillScript({
     function findVisible(selector) {
       const list = Array.from(document.querySelectorAll(selector));
       return list.find((el) => el.offsetParent !== null || el.getClientRects().length > 0) || list[0] || null;
+    }
+    function findSubmitByText(text) {
+      const target = String(text || '').trim().toLowerCase();
+      if (!target) return null;
+      const btns = Array.from(document.querySelectorAll('button, input[type="submit"], [role="button"]'));
+      const visible = btns.filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
+      return visible.find((el) => (el.innerText || el.value || '').trim().toLowerCase() === target)
+        || visible.find((el) => (el.innerText || el.value || '').trim().toLowerCase().includes(target))
+        || null;
     }
     function setVal(el, val) {
       el.focus();
@@ -120,12 +137,26 @@ function buildDomFillScript({
     const p = findVisible(cfg.passwordSelector);
     if (p) { setVal(p, cfg.password); filledPassword = true; }
     let clickedSubmit = false;
-    if (filledPassword && cfg.submitSelector) {
-      const btn = findVisible(cfg.submitSelector);
+    if (filledPassword) {
+      const btn = cfg.submitSelector ? findVisible(cfg.submitSelector) : (cfg.submitText ? findSubmitByText(cfg.submitText) : null);
       if (btn) { btn.click(); clickedSubmit = true; }
     }
     return JSON.stringify({ filledUsername, filledPassword, clickedSubmit, pageUrl: location.href });
   })()`;
+}
+
+async function getBrowserPids(appName = 'Google Chrome') {
+  if (process.platform !== 'darwin') return [];
+  try {
+    const { stdout } = await execFileAsync('pgrep', ['-x', appName]);
+    return stdout
+      .trim()
+      .split(/\r?\n/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0);
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -164,6 +195,7 @@ async function tryFillViaChromeAppleScript(urlMatch, fillParams) {
         end repeat
       end if
       if targetWin is missing value then
+        if matchStr is not "" then return "NO_MATCH"
         set targetWin to front window
         set targetTabIdx to active tab index of targetWin
       end if
@@ -178,7 +210,7 @@ async function tryFillViaChromeAppleScript(urlMatch, fillParams) {
   try {
     const { stdout } = await execFileAsync('osascript', ['-e', script]);
     const trimmed = stdout.trim();
-    if (trimmed === 'NO_WINDOW' || !trimmed) return null;
+    if (trimmed === 'NO_WINDOW' || trimmed === 'NO_MATCH' || !trimmed) return null;
     const parsed = JSON.parse(trimmed);
     return { method: 'chrome_applescript', ...parsed };
   } catch (err) {
@@ -192,6 +224,76 @@ async function tryFillViaChromeAppleScript(urlMatch, fillParams) {
     }
     return null;
   }
+}
+
+function runAxFillHelper(payload) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(AX_FILL_BIN);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => {
+      stdout += d.toString();
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d.toString();
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) {
+        try {
+          resolve(JSON.parse(stdout.trim()));
+        } catch {
+          reject(new Error('Invalid output from ax-fill'));
+        }
+      } else {
+        reject(new Error(stderr.trim() || `ax-fill exited with code ${code}`));
+      }
+    });
+    child.stdin.end(JSON.stringify(payload), 'utf8');
+  });
+}
+
+/**
+ * Try filling via macOS Accessibility (AXUIElement) directly into AXTextField / AXSecureTextField
+ * across all running Chrome PIDs (or targetApp PID), without using clipboard or model context.
+ */
+async function tryFillViaAx({ urlMatch, username, password, targetApp }) {
+  if (process.platform !== 'darwin' || !fs.existsSync(AX_FILL_BIN)) return null;
+  const hasA11y = await isAccessibilityEnabled();
+  if (!hasA11y) return null;
+
+  let windowTitleHint = '';
+  if (urlMatch) {
+    try {
+      windowTitleHint = new URL(urlMatch).hostname;
+    } catch {
+      windowTitleHint = '';
+    }
+  }
+
+  const pids = await getBrowserPids('Google Chrome');
+  if (!pids.length && targetApp) {
+    const appPids = await getBrowserPids(targetApp);
+    pids.push(...appPids);
+  }
+
+  // Try newest/agent Chrome PIDs as well as main Chrome PID
+  for (const pid of pids) {
+    try {
+      const res = await runAxFillHelper({
+        pid,
+        windowTitleContains: windowTitleHint,
+        username,
+        password,
+      });
+      if (res?.filledPassword) {
+        return { method: 'ax_element', pid, ...res };
+      }
+    } catch {
+      // Try next PID
+    }
+  }
+  return null;
 }
 
 export async function getFrontmostAppName() {
@@ -221,6 +323,21 @@ async function isAccessibilityEnabled() {
 }
 
 function setClipboard(text) {
+  if (process.platform === 'darwin' && fs.existsSync(CLIPBOARD_BIN)) {
+    return new Promise((resolve, reject) => {
+      const args = text ? [] : ['--clear'];
+      const child = spawn(CLIPBOARD_BIN, args);
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`clipboard-secret exited with code ${code}`));
+      });
+      if (text) {
+        child.stdin.end(String(text), 'utf8');
+      }
+    });
+  }
+
   return new Promise((resolve, reject) => {
     const child = spawn('pbcopy');
     child.on('error', reject);
@@ -267,7 +384,6 @@ async function pasteToFocusedField(text, { targetApp, urlMatch } = {}) {
       `tell application "System Events" to set frontmost of process "${escapedApp}" to true`,
     ]).catch(() => {});
 
-    // Wait up to 1.5s for target app to actually become frontmost so we never paste into the wrong window
     let becameFrontmost = false;
     for (let i = 0; i < 10; i++) {
       await new Promise((r) => setTimeout(r, 150));
@@ -307,6 +423,7 @@ export async function fillCredentialsInBrowser({
   usernameSelector = 'input[type="email"], input[name*="user" i], input[name*="email" i], input[type="text"]',
   passwordSelector = 'input[type="password"], input[name*="token" i], input[id*="token" i], input[placeholder*="token" i], input[aria-label*="token" i], textarea',
   submitSelector = '',
+  submitText = '',
   mode = 'auto',
   targetApp = null,
 }) {
@@ -316,6 +433,7 @@ export async function fillCredentialsInBrowser({
     usernameSelector,
     passwordSelector,
     submitSelector,
+    submitText,
   };
 
   // 1. Try Chrome DevTools Protocol (CDP)
@@ -353,7 +471,20 @@ export async function fillCredentialsInBrowser({
     }
   }
 
-  // 3. Fallback: System Events Cmd+V paste (requires macOS Accessibility permission)
+  // 3. Try macOS AXUIElement direct fill across all Chrome PIDs (zero clipboard, works on background/virtual windows)
+  if (mode === 'auto' || mode === 'ax') {
+    const axRes = await tryFillViaAx({ urlMatch, username, password, targetApp });
+    if (axRes?.filledPassword) {
+      return axRes;
+    }
+    if (mode === 'ax') {
+      throw new Error(
+        '需要用户操作：AXUIElement 直填未找到目标输入框或未开启辅助功能权限。请打开「系统设置 → 隐私与安全性 → 辅助功能」开启 Antigravity / node。',
+      );
+    }
+  }
+
+  // 4. Fallback: System Events Cmd+V paste with Transient/Concealed NSPasteboard markers
   if (process.platform !== 'darwin') {
     throw new Error('Clipboard paste fallback is only supported on macOS.');
   }
@@ -364,7 +495,7 @@ export async function fillCredentialsInBrowser({
       [
         '需要用户开启权限后才能自动填入密码（请选择以下任一位置操作）：',
         '1. 【推荐，无需手动聚焦输入框】打开 Google Chrome → 顶部菜单栏「显示」→「开发者」→ 勾选「允许 Apple 事件中的 JavaScript」。',
-        '2. 【剪贴板粘贴模式】打开 macOS「系统设置」→「隐私与安全性」→「辅助功能」，开启 Antigravity（以及 node / Terminal），并在网页中先点击目标输入框。',
+        '2. 【无障碍直填/粘贴模式】打开 macOS「系统设置」→「隐私与安全性」→「辅助功能」，开启 Antigravity（以及 node / Terminal）。',
         '3. 【CDP 调试模式】在 Chrome 地址栏打开 chrome://inspect/#remote-debugging 开启远程调试（或以 --remote-debugging-port=9222 启动 Chrome）。',
       ].join('\n'),
     );
@@ -375,7 +506,7 @@ export async function fillCredentialsInBrowser({
     method: 'clipboard_paste',
     filledUsername: false,
     filledPassword: true,
-    note: 'Re-activated target browser, pasted secret into focused field, and cleared clipboard.',
+    note: 'Re-activated target browser, pasted secret with Transient/Concealed markers, and cleared clipboard.',
     ...(chromeDisabledHint
       ? {
           userActionTip: `${chromeDisabledHint} 若刚才未填入，请在页面点击目标输入框后重试，或按上述路径开启该选项以彻底免聚焦精准注入。`,

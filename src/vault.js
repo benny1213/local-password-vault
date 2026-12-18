@@ -51,6 +51,19 @@ function decryptPayload({ iv, tag, data }, key) {
 }
 
 /**
+ * Extract normalized origin (scheme + host + port) from a URL for deduplication.
+ */
+export function normalizeOrigin(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  try {
+    return new URL(raw).origin.toLowerCase();
+  } catch {
+    return raw.toLowerCase();
+  }
+}
+
+/**
  * Strip the plaintext password from an entry for safe metadata listing/search.
  */
 function toMetadata(entry) {
@@ -60,6 +73,7 @@ function toMetadata(entry) {
     url: entry.url,
     username: entry.username,
     notes: entry.notes || '',
+    loginProfile: entry.loginProfile || null,
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
   };
@@ -310,7 +324,24 @@ export class PasswordVault {
     return entry ? { ...entry } : null;
   }
 
-  addEntry({ name, url, username = '', password, notes = '' }) {
+  /**
+   * Find an existing entry matching the same URL origin and username (case-insensitive).
+   */
+  findDuplicate({ url = '', username = '' } = {}) {
+    this._requireUnlocked();
+    this.reload();
+    const targetOrigin = normalizeOrigin(url);
+    if (!targetOrigin) return null;
+    const targetUser = String(username || '').trim().toLowerCase();
+    const match = this._entries.find((e) => {
+      const entryOrigin = normalizeOrigin(e.url);
+      const entryUser = String(e.username || '').trim().toLowerCase();
+      return entryOrigin === targetOrigin && entryUser === targetUser;
+    });
+    return match ? toMetadata(match) : null;
+  }
+
+  addEntry({ name, url, username = '', password, notes = '', loginProfile = null }) {
     this._requireUnlocked();
     this.reload();
     if (!name || !password) {
@@ -324,6 +355,7 @@ export class PasswordVault {
       username: String(username || '').trim(),
       password: String(password),
       notes: String(notes || '').trim(),
+      loginProfile: loginProfile || null,
       createdAt: now,
       updatedAt: now,
     };
@@ -348,6 +380,8 @@ export class PasswordVault {
         updates.username !== undefined ? String(updates.username).trim() : current.username,
       password: updates.password !== undefined ? String(updates.password) : current.password,
       notes: updates.notes !== undefined ? String(updates.notes).trim() : current.notes,
+      loginProfile:
+        updates.loginProfile !== undefined ? updates.loginProfile : (current.loginProfile || null),
       updatedAt: new Date().toISOString(),
     };
     this._entries[idx] = next;

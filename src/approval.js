@@ -196,60 +196,94 @@ export async function promptInitializeVault() {
 }
 
 /**
- * Open a native macOS system input dialog (NSAlert) with 5 fields:
- * 名称 (name), 登录 URL (url), 账号 (username), 密码 (password - masked), 备注 (notes).
+ * Shared macOS NSAlert form for adding, editing, or resolving duplicate entries.
+ * mode: 'add' | 'edit' | 'duplicate'
  */
-export async function promptAddPassword({ url = '', name = '', username = '', notes = '' } = {}) {
+export async function promptEntryForm({
+  mode = 'add',
+  prefill = {},
+  duplicateInfo = null,
+} = {}) {
   if (process.platform !== 'darwin') {
     throw new Error('Native dialog currently supports macOS (darwin) only.');
   }
 
-  const prefillJson = JSON.stringify({
-    name: String(name || ''),
-    url: String(url || ''),
-    username: String(username || ''),
-    notes: String(notes || ''),
+  const isEdit = mode === 'edit';
+  const isDuplicate = mode === 'duplicate' && duplicateInfo;
+
+  let title = '保存密码到本地密码箱';
+  let subtitle = '请填写或确认以下账号密码信息（将使用 AES-256-GCM 加密存储于本地）：';
+  let buttons = ['保存', '取消'];
+  let passwordLabel = '密码/Token:';
+  let passwordPlaceholder = '输入密码或 Token';
+
+  if (isEdit) {
+    title = '修改已保存的密码条目';
+    subtitle = '可直接修改以下信息；「新密码/Token」留空则保持原密码不变：';
+    buttons = ['保存修改', '取消'];
+    passwordLabel = '新密码/Token:';
+    passwordPlaceholder = '留空则保持原密码不变';
+  } else if (isDuplicate) {
+    title = '检测到重复站点与账号';
+    subtitle = `已存在记录「${duplicateInfo.name || '(未命名)'}」（${duplicateInfo.url || ''}），可直接覆盖更新或另存为新条目；「密码/Token」留空可保留原密码：`;
+    buttons = ['覆盖更新', '另存为新条目', '取消'];
+    passwordPlaceholder = '留空则保留原密码，输入则更新';
+  }
+
+  const cfgJson = JSON.stringify({
+    title,
+    subtitle,
+    buttons,
+    passwordLabel,
+    passwordPlaceholder,
+    isEdit,
+    isDuplicate: Boolean(isDuplicate),
+    name: String(prefill.name ?? duplicateInfo?.name ?? ''),
+    url: String(prefill.url ?? duplicateInfo?.url ?? ''),
+    username: String(prefill.username ?? duplicateInfo?.username ?? ''),
+    notes: String(prefill.notes ?? duplicateInfo?.notes ?? ''),
   });
 
   const jxa = `
     ObjC.import("AppKit");
-    var prefill = ${prefillJson};
+    var cfg = ${cfgJson};
 
     var app = $.NSApplication.sharedApplication;
     app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
     app.activateIgnoringOtherApps(true);
 
     var alert = $.NSAlert.alloc.init;
-    alert.setMessageText("保存密码到本地密码箱");
-    alert.setInformativeText("请填写或确认以下账号密码信息（将使用 AES-256-GCM 加密存储于本地）：");
-    alert.addButtonWithTitle("保存");
-    alert.addButtonWithTitle("取消");
+    alert.setMessageText(cfg.title);
+    alert.setInformativeText(cfg.subtitle);
+    for (var i = 0; i < cfg.buttons.length; i++) {
+      alert.addButtonWithTitle(cfg.buttons[i]);
+    }
 
-    var view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, 390, 194));
+    var view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, 400, 194));
 
     function makeLabel(text, y) {
       var lbl = $.NSTextField.labelWithString(text);
-      lbl.setFrame($.NSMakeRect(0, y + 3, 76, 20));
+      lbl.setFrame($.NSMakeRect(0, y + 3, 86, 20));
       return lbl;
     }
 
-    var nameField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(82, 162, 304, 24));
-    nameField.setStringValue(prefill.name);
+    var nameField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(92, 162, 304, 24));
+    nameField.setStringValue(cfg.name);
     nameField.setPlaceholderString("例如：GitHub、管理后台");
 
-    var urlField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(82, 128, 304, 24));
-    urlField.setStringValue(prefill.url);
+    var urlField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(92, 128, 304, 24));
+    urlField.setStringValue(cfg.url);
     urlField.setPlaceholderString("https://...");
 
-    var userField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(82, 94, 304, 24));
-    userField.setStringValue(prefill.username);
+    var userField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(92, 94, 304, 24));
+    userField.setStringValue(cfg.username);
     userField.setPlaceholderString("可选：账号/邮箱（仅 Token 登录可留空）");
 
-    var passField = $.NSSecureTextField.alloc.initWithFrame($.NSMakeRect(82, 60, 304, 24));
-    passField.setPlaceholderString("输入密码或 Token");
+    var passField = $.NSSecureTextField.alloc.initWithFrame($.NSMakeRect(92, 60, 304, 24));
+    passField.setPlaceholderString(cfg.passwordPlaceholder);
 
-    var notesField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(82, 6, 304, 44));
-    notesField.setStringValue(prefill.notes);
+    var notesField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(92, 6, 304, 44));
+    notesField.setStringValue(cfg.notes);
     notesField.setPlaceholderString("可选：网站别名、登录页说明或备注");
 
     nameField.setNextKeyView(urlField);
@@ -263,26 +297,33 @@ export async function promptAddPassword({ url = '', name = '', username = '', no
     view.addSubview(urlField);
     view.addSubview(makeLabel("账号:", 94));
     view.addSubview(userField);
-    view.addSubview(makeLabel("密码/Token:", 60));
+    view.addSubview(makeLabel(cfg.passwordLabel, 60));
     view.addSubview(passField);
     view.addSubview(makeLabel("备注:", 26));
     view.addSubview(notesField);
 
     alert.setAccessoryView(view);
-    if (prefill.name && prefill.url && !prefill.username) {
+    if (cfg.isEdit || cfg.isDuplicate) {
+      alert.window.setInitialFirstResponder(passField);
+    } else if (cfg.name && cfg.url && !cfg.username) {
       alert.window.setInitialFirstResponder(userField);
-    } else if (prefill.name && prefill.url && prefill.username) {
+    } else if (cfg.name && cfg.url && cfg.username) {
       alert.window.setInitialFirstResponder(passField);
     } else {
       alert.window.setInitialFirstResponder(nameField);
     }
 
     var resp = alert.runModal;
-    if (resp !== $.NSAlertFirstButtonReturn) {
+    var cancelCode = cfg.buttons.length === 3 ? $.NSAlertThirdButtonReturn : $.NSAlertSecondButtonReturn;
+    if (resp === cancelCode) {
       JSON.stringify({ cancelled: true });
     } else {
+      var action = cfg.isEdit
+        ? "edit"
+        : (cfg.isDuplicate ? (resp === $.NSAlertFirstButtonReturn ? "overwrite" : "create") : "create");
       JSON.stringify({
         cancelled: false,
+        action: action,
         name: ObjC.unwrap(nameField.stringValue),
         url: ObjC.unwrap(urlField.stringValue),
         username: ObjC.unwrap(userField.stringValue),
@@ -297,94 +338,30 @@ export async function promptAddPassword({ url = '', name = '', username = '', no
 }
 
 /**
- * Open a native macOS system input dialog (NSAlert) to edit an existing entry:
- * 名称 (name), 登录 URL (url), 账号 (username), 新密码/Token (optional), 备注 (notes).
+ * Open a native macOS system input dialog to add a new password (or resolve a duplicate).
+ */
+export async function promptAddPassword({
+  url = '',
+  name = '',
+  username = '',
+  notes = '',
+  duplicateInfo = null,
+} = {}) {
+  return promptEntryForm({
+    mode: duplicateInfo ? 'duplicate' : 'add',
+    prefill: { url, name, username, notes },
+    duplicateInfo,
+  });
+}
+
+/**
+ * Open a native macOS system input dialog to edit an existing password entry.
  */
 export async function promptEditPassword({ url = '', name = '', username = '', notes = '' } = {}) {
-  if (process.platform !== 'darwin') {
-    throw new Error('Native dialog currently supports macOS (darwin) only.');
-  }
-
-  const prefillJson = JSON.stringify({
-    name: String(name || ''),
-    url: String(url || ''),
-    username: String(username || ''),
-    notes: String(notes || ''),
+  return promptEntryForm({
+    mode: 'edit',
+    prefill: { url, name, username, notes },
   });
-
-  const jxa = `
-    ObjC.import("AppKit");
-    var prefill = ${prefillJson};
-
-    var app = $.NSApplication.sharedApplication;
-    app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
-    app.activateIgnoringOtherApps(true);
-
-    var alert = $.NSAlert.alloc.init;
-    alert.setMessageText("修改已保存的密码条目");
-    alert.setInformativeText("可直接修改以下信息；「新密码/Token」留空则保持原密码不变：");
-    alert.addButtonWithTitle("保存修改");
-    alert.addButtonWithTitle("取消");
-
-    var view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, 390, 194));
-
-    function makeLabel(text, y) {
-      var lbl = $.NSTextField.labelWithString(text);
-      lbl.setFrame($.NSMakeRect(0, y + 3, 76, 20));
-      return lbl;
-    }
-
-    var nameField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(82, 162, 304, 24));
-    nameField.setStringValue(prefill.name);
-
-    var urlField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(82, 128, 304, 24));
-    urlField.setStringValue(prefill.url);
-
-    var userField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(82, 94, 304, 24));
-    userField.setStringValue(prefill.username);
-
-    var passField = $.NSSecureTextField.alloc.initWithFrame($.NSMakeRect(82, 60, 304, 24));
-    passField.setPlaceholderString("留空则保持原密码不变");
-
-    var notesField = $.NSTextField.alloc.initWithFrame($.NSMakeRect(82, 6, 304, 44));
-    notesField.setStringValue(prefill.notes);
-
-    nameField.setNextKeyView(urlField);
-    urlField.setNextKeyView(userField);
-    userField.setNextKeyView(passField);
-    passField.setNextKeyView(notesField);
-
-    view.addSubview(makeLabel("名称:", 162));
-    view.addSubview(nameField);
-    view.addSubview(makeLabel("登录 URL:", 128));
-    view.addSubview(urlField);
-    view.addSubview(makeLabel("账号:", 94));
-    view.addSubview(userField);
-    view.addSubview(makeLabel("新密码/Token:", 60));
-    view.addSubview(passField);
-    view.addSubview(makeLabel("备注:", 26));
-    view.addSubview(notesField);
-
-    alert.setAccessoryView(view);
-    alert.window.setInitialFirstResponder(passField);
-
-    var resp = alert.runModal;
-    if (resp !== $.NSAlertFirstButtonReturn) {
-      JSON.stringify({ cancelled: true });
-    } else {
-      JSON.stringify({
-        cancelled: false,
-        name: ObjC.unwrap(nameField.stringValue),
-        url: ObjC.unwrap(urlField.stringValue),
-        username: ObjC.unwrap(userField.stringValue),
-        password: ObjC.unwrap(passField.stringValue),
-        notes: ObjC.unwrap(notesField.stringValue)
-      });
-    }
-  `;
-
-  const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', jxa]);
-  return JSON.parse(stdout.trim());
 }
 
 /**

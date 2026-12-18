@@ -5,19 +5,43 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const srcSwift = path.join(rootDir, 'src', 'touchid-auth.swift');
 const binDir = path.join(rootDir, 'bin');
-const outBin = path.join(binDir, 'touchid-auth');
 
 if (process.platform !== 'darwin') {
-  console.log('Skipping Touch ID helper build on non-macOS platform.');
+  console.log('Skipping macOS native helpers build on non-macOS platform.');
   process.exit(0);
 }
 
 fs.mkdirSync(binDir, { recursive: true });
-execFileSync(
-  'swiftc',
-  ['-O', srcSwift, '-o', outBin, '-framework', 'LocalAuthentication'],
-  { stdio: 'inherit' },
-);
-console.log(`Built Touch ID helper: ${outBin}`);
+
+const targets = [
+  {
+    src: path.join(rootDir, 'src', 'touchid-auth.swift'),
+    out: path.join(binDir, 'touchid-auth'),
+    frameworks: ['LocalAuthentication'],
+  },
+  {
+    src: path.join(rootDir, 'src', 'clipboard-secret.swift'),
+    out: path.join(binDir, 'clipboard-secret'),
+    frameworks: ['AppKit'],
+  },
+  {
+    src: path.join(rootDir, 'src', 'ax-fill.swift'),
+    out: path.join(binDir, 'ax-fill'),
+    frameworks: ['Cocoa', 'ApplicationServices'],
+  },
+];
+
+const env = { ...process.env };
+if (!env.DEVELOPER_DIR && fs.existsSync('/Library/Developer/CommandLineTools')) {
+  env.DEVELOPER_DIR = '/Library/Developer/CommandLineTools';
+}
+
+for (const t of targets) {
+  const args = ['-O', t.src, '-o', t.out];
+  for (const fw of t.frameworks) {
+    args.push('-framework', fw);
+  }
+  execFileSync('swiftc', args, { stdio: 'inherit', env });
+  console.log(`Built native helper: ${t.out}`);
+}
